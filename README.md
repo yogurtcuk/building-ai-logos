@@ -71,25 +71,38 @@ def validate_answer(answer, tool_results, user_message):
 
 **Data:** everything comes from the company's own systems. No outside training data is used and no model is trained.
 
-* **Accounting system (ERP):** read-only copy of the ledger.
-* **Documents:** contracts and site reports (PDF), subcontractor quantity sheets (Excel), bank statements.
-* **Real-estate index:** publicly available monthly values from [Endeksa](https://www.endeksa.com), entered by hand.
+| Source | Format | How it is read |
+|---|---|---|
+| Accounting system (ERP) | SQL Server database | Read-only synchronisation |
+| Contracts, site reports | PDF (text layer) | `pypdf` |
+| Subcontractor quantity sheets | Excel | `openpyxl` |
+| Bank statements | PDF / Excel | Text parsing |
+| Real-estate index | Publicly available monthly values from [Endeksa](https://www.endeksa.com) | Entered by hand (no public API) |
 
 **Where AI is used, and where it is not:**
 
-| Task | Method |
-|---|---|
-| Read contracts, map spreadsheet columns, read payment descriptions | Language model (suggests only, every answer checked in code) |
-| Answer managers' questions ("Lira") | Language model with read-only tools and a number validator |
-| Calculate amounts, reconcile bank and VAT, value real estate | Plain rules and formulas, no AI |
-| Flag unusual payments | Simple statistics (e.g. more than 6× the usual amount) |
-| Match people on timesheets to payroll | Text-similarity matching (Python `difflib`) |
+| Task | Method | Why |
+|---|---|---|
+| Contract parameter extraction | LLM with keyword pre-filter + mandatory quotation check | Open-ended legal text; quotation makes fabrication detectable |
+| Spreadsheet column mapping | LLM on 12 sample rows; values read from cells | Headers vary endlessly; numbers must not come from the model |
+| Expense-type and counterparty extraction | Rules first, then LLM; every output validated in code | Measured: rules beat the model on closed sets |
+| Anomaly detection | Statistical rules (median multiples, time windows) | Must be explainable and repeatable |
+| Anomaly explanation | LLM, numbers validated against the source | Explanation only, no decision |
+| Q&A assistant ("Lira") | LLM with tool calling + number validator | No free SQL, no model arithmetic |
+| Name matching (timesheets ↔ payroll) | `difflib` sequence similarity, 0.9 threshold | Classical similarity is enough |
+| Bank reconciliation, VAT checks, valuation | Deterministic rules and formulas | No AI needed |
 
 **Models:**
-* **Local (default):** `qwen2.5:7b-instruct` through [Ollama](https://ollama.com). Data never leaves the company.
-* **Cloud (optional):** [Anthropic Claude API](https://docs.anthropic.com). It gives better results but sends data out, so it is switched on only by choice.
+* **Local (default):** `qwen2.5:7b-instruct` through [Ollama](https://ollama.com). Data never leaves the company's machine.
+* **Cloud (opt-in):** [Anthropic Claude API](https://docs.anthropic.com). It gives better results but sends data outside the company, so it is switched on only by deliberate choice. In the assistant, each user brings their own API key, which is stored encrypted.
+* **Two-model agreement:** two independent models can be asked the same question. If they disagree, the record goes to a human. This is used instead of the model's self-reported confidence.
 
-**What testing showed:** rules and the model were compared on real data in four kinds of tasks. Rules won the three tasks with a fixed set of answers; the model won only where the text was open-ended. In one test, the model disagreed with the rules 21 times and was wrong every time. That is why LOGOS always tries rules first.
+**What the measurements showed** (small samples, recorded in the code):
+* Across four task types, rules won the three closed-set tasks and the model won only on open-ended text.
+* On 25 records where a rule had decided, the model disagreed 21 times and was wrong all 21 times. That is why LOGOS always tries rules first.
+* With 12 descriptions per request, the model's answers shifted by one record without any visible error, so the batch size was cut to 5.
+* The 7B model invented facts while explaining anomalies, which made the number validator mandatory.
+* User corrections are logged, so rule-vs-model accuracy is measured continuously. Because users only correct wrong labels, this set is biased toward hard cases. The measured accuracy is therefore a lower bound and is used only to compare the two methods.
 
 ## Challenges
 
@@ -97,13 +110,16 @@ def validate_answer(answer, tool_results, user_message):
 * Scanned PDFs cannot be read (no OCR).
 * The local model is weak on Turkish accounting language. The cloud model is better, but it means sending data outside the company.
 * The tests so far used small samples (20–25 records). A larger evaluation is still needed.
+* Bulk processing is slow: about 30 minutes for 1,226 records with the local model.
+* There is no learning from feedback yet. User corrections come back as rules and constraints, not as model training.
 
 **Ethics and safety:**
 * A person approves every suggestion; nothing is saved automatically.
 * Every AI call is written to a log that cannot be changed.
-* The assistant only sees what the user is allowed to see.
+* Per-user quotas limit AI usage.
+* The assistant only sees what the user is allowed to see. Unauthorised topics get the same refusal as out-of-scope ones, so nothing leaks.
 * Salary and payroll data are kept away from AI.
-* Demos use an anonymised copy of the data.
+* Demos and tests use an anonymised "twin" dataset with consistent pseudonyms and scrambled IDs and IBANs.
 * The real-estate value is labelled as internal decision support, not an official appraisal.
 
 ## What next?
